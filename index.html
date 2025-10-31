@@ -1,0 +1,72 @@
+<script type="importmap">
+{
+  "imports": {
+    "react": "https://esm.sh/react@^19.1.0",
+    "react-dom/": "https://esm.sh/react-dom@^19.1.0/",
+    "react/": "https://esm.sh/react@^19.1.0/",
+    "firebase/": "https://esm.sh/firebase@^11.10.0/",
+    "@google/genai": "https://esm.sh/@google/genai@^1.8.0",
+    "uuid": "https://esm.sh/uuid@^11.1.0",
+    "@heroicons/react/": "https://esm.sh/@heroicons/react@^2.2.0/",
+    "marked": "https://esm.sh/marked@^16.0.0",
+    "@firebase/auth": "https://esm.sh/@firebase/auth@^1.10.8",
+    "@firebase/storage": "https://esm.sh/@firebase/storage@^0.13.14",
+    "@firebase/firestore": "https://esm.sh/@firebase/firestore@^4.8.0",
+    "@firebase/app": "https://esm.sh/@firebase/app@^0.13.2",
+    "rrweb": "https://esm.sh/rrweb@^2.0.0-alpha.13",
+    "rrweb/": "https://esm.sh/rrweb@^2.0.0-alpha.4/",
+    "papaparse": "https://esm.sh/papaparse@5.4.1",
+    "dompurify": "https://esm.sh/dompurify@^3.1.6",
+    "@tanstack/react-virtual": "https://esm.sh/@tanstack/react-virtual@^3.8.0",
+    "@sentry/react": "https://esm.sh/@sentry/react@^8.17.0",
+    "react-ga4": "https://esm.sh/react-ga4@^2.1.0"
+  }
+}
+</script>
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22><path fill=%22black%22 d=%22M21.5,8.62,12.5,3.38a1,1,0,0,0-1,0L2.5,8.62a1,1,0,0,0-.5.88V18.5a1,1,0,0,0,.5.88l9,5.24a1,1,0,0,0,1,0l9-5.24a1,1,0,0,0,.5-.88V9.5A1,1,0,0,0,21.5,8.62ZM12,4.88l7.5,4.33L12,13.55,4.5,9.21Zm-8,5.55L11,14.76V21.1L4,17.46Zm9,6.67V14.76l7-4.33V17.46Z%22/><path fill=%22%233b82f6%22 fill-opacity=%220.8%22 d=%22M10.43,11.23a1,1,0,0,0-1.09.21,1,1,0,0,0-.34.77,1,1,0,0,0,.34.77,1,1,0,0,0,1.09.21l3.14-1.82a1,1,0,0,0,.54-.91,1,1,0,0,0-.54-.91Z%22/></svg>">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <link rel="manifest" href="/manifest.json" />
+  <meta name="theme-color" content="#3b82f6" />
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Staxio">
+  <title>Staxio</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/rrweb@2.0.0-alpha.13/dist/rrweb.min.css" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class', // or 'media'
+      theme: {
+        extend: {
+          colors: {
+            primary: {
+              '50': '#eff6ff',
+              '100': '#dbeafe',
+              '200': '#bfdbfe',
+              '300': '#93c5fd',
+              '400': '#60a5fa',
+              '500': '#3b82f6',
+              '600': '#2563eb',
+              '700': '#1d4ed8',
+              '800': '#1e40af',
+              '900': '#1e3a8a',
+              '950': '#172554',
+            },
+          }
+        }
+      }
+    }
+  </script>
+<link rel="stylesheet" href="/index.css">
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="./index.tsx"></script>
+<script type="module" src="/index.tsx"></script>
+</body>
+</html>

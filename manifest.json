@@ -1,0 +1,18 @@
+{
+  "short_name": "Staxio",
+  "name": "Staxio FireBase",
+  "description": "Staxio: AI-powered inventory vision to scan, track, and manage your warehouse stock.",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22><rect width=%2224%22 height=%2224%22 fill=%22%23ffffff%22/><path fill=%22%233b82f6%22 d=%22M21.5,8.62,12.5,3.38a1,1,0,0,0-1,0L2.5,8.62a1,1,0,0,0-.5.88V18.5a1,1,0,0,0,.5.88l9,5.24a1,1,0,0,0,1,0l9-5.24a1,1,0,0,0,.5-.88V9.5A1,1,0,0,0,21.5,8.62ZM12,4.88l7.5,4.33L12,13.55,4.5,9.21Zm-8,5.55L11,14.76V21.1L4,17.46Zm9,6.67V14.76l7-4.33V17.46Z%22/></svg>",
+      "type": "image/svg+xml",
+      "sizes": "192x192 512x512",
+      "purpose": "any maskable"
+    }
+  ],
+  "start_url": "/",
+  "display": "standalone",
+  "scope": "/",
+  "theme_color": "#3b82f6",
+  "background_color": "#ffffff"
+}

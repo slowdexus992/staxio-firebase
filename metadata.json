@@ -1,0 +1,8 @@
+{
+  "name": "Staxio FireBase",
+  "description": "Staxio: AI-powered inventory vision to scan, track, and manage your warehouse stock.",
+  "prompt": "",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}
