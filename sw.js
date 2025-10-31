@@ -1,14 +1,11 @@
-const CACHE_NAME = 'staxio-cache-v1';
+const CACHE_NAME = 'staxio-cache-v2';
 
 // A list of files to cache on service worker installation.
 // This forms the "app shell".
 const APP_SHELL_URLS = [
   '/',
   '/index.html',
-  // Note: The main JS/CSS files are loaded via import maps from a CDN.
-  // We will cache them dynamically as they are requested.
-  // Adding the main entry point to be safe.
-  '/index.tsx'
+  '/manifest.json'
 ];
 
 // The install handler takes care of precaching the resources we always need.
@@ -16,13 +13,15 @@ self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
       .then(cache => {
-        console.log('Opened cache');
+        console.log('Opened cache:', CACHE_NAME);
         return cache.addAll(APP_SHELL_URLS);
       })
       .catch(error => {
-        console.error('Failed to open cache', error);
+        console.error('Failed to open cache:', error);
       })
   );
+  // Force the waiting service worker to become the active service worker
+  self.skipWaiting();
 });
 
 // The activate handler takes care of cleaning up old caches.
@@ -33,10 +32,14 @@ self.addEventListener('activate', event => {
       return Promise.all(
         cacheNames.map(cacheName => {
           if (cacheWhitelist.indexOf(cacheName) === -1) {
+            console.log('Deleting old cache:', cacheName);
             return caches.delete(cacheName);
           }
         })
       );
+    }).then(() => {
+      // Take control of all pages immediately
+      return self.clients.claim();
     })
   );
 });
@@ -47,10 +50,23 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const { request } = event;
 
-  // For Firebase and Google API calls, always go to the network.
-  if (request.url.includes('firebase') || request.url.includes('googleapis.com')) {
-    // Respond with a network request
-    event.respondWith(fetch(request));
+  // Skip non-GET requests
+  if (request.method !== 'GET') {
+    return;
+  }
+
+  // For Firebase, Google API, and CDN calls, always go to the network.
+  if (request.url.includes('firebase') ||
+      request.url.includes('googleapis.com') ||
+      request.url.includes('esm.sh') ||
+      request.url.includes('cdn.tailwindcss.com') ||
+      request.url.includes('cdn.jsdelivr.net')) {
+    event.respondWith(
+      fetch(request).catch(error => {
+        console.error('Network request failed:', request.url, error);
+        throw error;
+      })
+    );
     return;
   }
 
@@ -67,21 +83,26 @@ self.addEventListener('fetch', event => {
         return fetch(request)
           .then(networkResponse => {
             // If we got a valid response, clone it and cache it.
-            if (networkResponse && networkResponse.status === 200) {
+            if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
               const responseToCache = networkResponse.clone();
               caches.open(CACHE_NAME)
                 .then(cache => {
                   cache.put(request, responseToCache);
-                });
+                })
+                .catch(err => console.error('Cache put failed:', err));
             }
             return networkResponse;
           });
       })
       .catch(error => {
         // This catch handles errors like the user being offline.
-        // You could return a custom offline page here.
         console.error('Fetch failed; the user is likely offline.', error);
-        // Let the browser's default offline error show.
+        // Return a basic response indicating offline status
+        return new Response('Offline - resource not available', {
+          status: 503,
+          statusText: 'Service Unavailable',
+          headers: new Headers({ 'Content-Type': 'text/plain' })
+        });
       })
   );
 });

@@ -60,27 +60,39 @@ export function sanitizeForFirestore(obj: object): { [key: string]: any } {
 
 async function compressImage(dataUrl: string, maxWidth = 800, quality = 0.8): Promise<string> {
   return new Promise((resolve, reject) => {
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      return reject(new Error('Invalid data URL provided for image compression.'));
+    }
+
     const img = new Image();
     img.onload = () => {
-      const canvas = document.createElement('canvas');
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return reject(new Error('Canvas context not available.'));
-      let { width, height } = img;
-      if (width > height) {
-        if (width > maxWidth) {
-          height *= (maxWidth / width);
-          width = maxWidth;
+      try {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return reject(new Error('Canvas context not available.'));
+
+        let { width, height } = img;
+        if (width > height) {
+          if (width > maxWidth) {
+            height *= (maxWidth / width);
+            width = maxWidth;
+          }
+        } else if (height > maxWidth) {
+          width *= (maxWidth / height);
+          height = maxWidth;
         }
-      } else if (height > maxWidth) {
-        width *= (maxWidth / height);
-        height = maxWidth;
+
+        canvas.width = Math.round(width);
+        canvas.height = Math.round(height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const compressedDataUrl = canvas.toDataURL('image/webp', quality);
+        resolve(compressedDataUrl);
+      } catch (error) {
+        reject(new Error(`Image compression failed: ${error instanceof Error ? error.message : 'Unknown error'}`));
       }
-      canvas.width = width;
-      canvas.height = height;
-      ctx.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL('image/webp', quality));
     };
-    img.onerror = (error) => reject(error);
+    img.onerror = () => reject(new Error('Failed to load image for compression.'));
     img.src = dataUrl;
   });
 }
@@ -100,11 +112,26 @@ export function processDoc(doc: DocumentSnapshot): any {
 
 // --- Image Storage ---
 export async function uploadImage(dataUrl: string): Promise<string> {
-    _assertFirebaseReady();
-    const compressedDataUrl = await compressImage(dataUrl);
-    const imageId = Math.random().toString(36).substring(2);
-    const storagePath = `images/${imageId}.webp`;
-    const storageRef = ref(storage!, storagePath);
-    await uploadString(storageRef, compressedDataUrl, 'data_url');
-    return await getDownloadURL(storageRef);
+    try {
+        _assertFirebaseReady();
+
+        if (!dataUrl || typeof dataUrl !== 'string') {
+            throw new Error('Invalid image data provided.');
+        }
+
+        const compressedDataUrl = await compressImage(dataUrl);
+        const timestamp = Date.now();
+        const randomId = Math.random().toString(36).substring(2, 15);
+        const imageId = `${timestamp}_${randomId}`;
+        const storagePath = `images/${imageId}.webp`;
+        const storageRef = ref(storage!, storagePath);
+
+        await uploadString(storageRef, compressedDataUrl, 'data_url');
+        const downloadURL = await getDownloadURL(storageRef);
+
+        return downloadURL;
+    } catch (error) {
+        console.error('Image upload failed:', error);
+        throw new Error(`Failed to upload image: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
 }
