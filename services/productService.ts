@@ -1,202 +1,338 @@
-
-import { db } from './firebase';
-import { collection, query, doc, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot, orderBy, where, limit, startAfter, runTransaction, getDocs, type Query, type DocumentSnapshot, serverTimestamp, writeBatch } from '@firebase/firestore';
-import { sanitizeForFirestore, processDoc } from './firebase';
+import { supabase, _assertSupabaseReady, sanitizeForDatabase } from './supabase';
 import { type MasterProduct, type WorkspaceSummaryDoc, type ExtractedProduct } from '../types';
 
-const COLLECTIONS = {
+const TABLES = {
     PRODUCTS: 'products',
     WORKSPACE_SUMMARIES: 'workspace_summaries',
     PRODUCT_SUMMARIES: 'product_summaries',
     INVENTORY_ITEMS: 'inventory_items',
     SHIPMENTS: 'shipments',
-    ACTIVITY_LOG: 'activityLog',
+    ACTIVITY_LOG: 'activity_log',
 };
 const SUMMARY_DOC_ID = 'main';
 
+// Real-time subscription for products updates
 export const onProductsUpdate = (cb: (d: MasterProduct[]) => void, onError: (e: Error) => void) => {
-    const q = query(collection(db!, COLLECTIONS.PRODUCTS), orderBy('product'));
-    return onSnapshot(q, (snapshot) => {
-        const data = snapshot.docs.map(processDoc) as MasterProduct[];
-        cb(data);
-    }, (error) => {
-        console.error(`Firestore listener error on ${COLLECTIONS.PRODUCTS}:`, error);
-        onError(new Error(`Listener error on ${COLLECTIONS.PRODUCTS}: ${error.message}`));
-    });
+    const client = _assertSupabaseReady();
+
+    // Initial fetch
+    client
+        .from(TABLES.PRODUCTS)
+        .select('*')
+        .order('product')
+        .then(({ data, error }) => {
+            if (error) {
+                console.error(`Supabase query error on ${TABLES.PRODUCTS}:`, error);
+                onError(new Error(`Query error on ${TABLES.PRODUCTS}: ${error.message}`));
+            } else {
+                cb((data || []) as MasterProduct[]);
+            }
+        });
+
+    // Set up real-time subscription
+    const subscription = client
+        .channel('products_changes')
+        .on('postgres_changes', {
+            event: '*',
+            schema: 'public',
+            table: TABLES.PRODUCTS
+        }, () => {
+            // Re-fetch all products on any change
+            client
+                .from(TABLES.PRODUCTS)
+                .select('*')
+                .order('product')
+                .then(({ data, error }) => {
+                    if (error) {
+                        onError(new Error(`Subscription error: ${error.message}`));
+                    } else {
+                        cb((data || []) as MasterProduct[]);
+                    }
+                });
+        })
+        .subscribe();
+
+    // Return unsubscribe function
+    return () => {
+        subscription.unsubscribe();
+    };
 };
 
+// Paginated products query with search
 export async function getPaginatedMasterProducts(options: {
-  limit: number;
-  searchQuery?: string;
-  startAfterDoc?: DocumentSnapshot;
-}): Promise<{ products: MasterProduct[]; lastVisible: DocumentSnapshot | null }> {
-  const { limit: queryLimit, startAfterDoc, searchQuery } = options;
-  const productsRef = collection(db!, COLLECTIONS.PRODUCTS);
+    limit: number;
+    searchQuery?: string;
+    startAfterDoc?: any; // For compatibility, but we'll use offset instead
+}): Promise<{ products: MasterProduct[]; lastVisible: any }> {
+    const client = _assertSupabaseReady();
+    const { limit: queryLimit, searchQuery } = options;
+    const trimmedQuery = searchQuery?.trim().toLowerCase();
 
-  let q: Query;
-  const trimmedQuery = searchQuery?.trim().toLowerCase();
+    let query = client
+        .from(TABLES.PRODUCTS)
+        .select('*')
+        .order('product_lowercase');
 
-  if (trimmedQuery) {
-    q = query(
-      productsRef,
-      orderBy('product_lowercase'),
-      where('product_lowercase', '>=', trimmedQuery),
-      where('product_lowercase', '<=', trimmedQuery + '\uf8ff')
-    );
-  } else {
-    q = query(productsRef, orderBy('product_lowercase'));
-  }
+    if (trimmedQuery) {
+        query = query
+            .gte('product_lowercase', trimmedQuery)
+            .lte('product_lowercase', trimmedQuery + '\uffff');
+    }
 
-  q = query(q, limit(queryLimit));
-  if (startAfterDoc) {
-    q = query(q, startAfter(startAfterDoc));
-  }
+    query = query.limit(queryLimit);
 
-  const snapshot = await getDocs(q);
-  const products = snapshot.docs.map(doc => processDoc(doc) as MasterProduct);
-  const lastVisible = snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
+    const { data, error } = await query;
 
-  return { products, lastVisible };
+    if (error) {
+        throw new Error(`Failed to fetch products: ${error.message}`);
+    }
+
+    const products = (data || []) as MasterProduct[];
+    const lastVisible = products.length > 0 ? products[products.length - 1] : null;
+
+    return { products, lastVisible };
 }
 
+// Create, update, or delete a master product
 export async function manageMasterProduct(data: { product: MasterProduct, action: 'create' | 'update' | 'delete' }): Promise<void> {
-    await runTransaction(db!, async (transaction) => {
-        const { product, action } = data;
+    const client = _assertSupabaseReady();
+    const { product, action } = data;
 
-        const wsRef = doc(db!, COLLECTIONS.WORKSPACE_SUMMARIES, SUMMARY_DOC_ID);
-        const wsDoc = await transaction.get(wsRef);
-        if (!wsDoc.exists()) throw new Error("Workspace summary not found.");
-        const wsData = wsDoc.data() as WorkspaceSummaryDoc;
+    // Start a transaction using RPC or sequential operations
+    try {
+        // Get workspace summary
+        const { data: wsData, error: wsError } = await client
+            .from(TABLES.WORKSPACE_SUMMARIES)
+            .select('*')
+            .eq('id', SUMMARY_DOC_ID)
+            .single();
 
-        const productRef = doc(db!, COLLECTIONS.PRODUCTS, product.upc);
+        if (wsError || !wsData) {
+            throw new Error('Workspace summary not found.');
+        }
+
         let varietyChange = 0;
 
         if (action === 'create') {
-            const existingProd = await transaction.get(productRef);
-            if (existingProd.exists()) throw new Error(`Product with UPC ${product.upc} already exists in the catalog.`);
-            
-            transaction.set(productRef, sanitizeForFirestore({
-                ...product,
-                product_lowercase: product.product.toLowerCase()
-            }));
+            // Check if product already exists
+            const { data: existingProd } = await client
+                .from(TABLES.PRODUCTS)
+                .select('upc')
+                .eq('upc', product.upc)
+                .single();
+
+            if (existingProd) {
+                throw new Error(`Product with UPC ${product.upc} already exists in the catalog.`);
+            }
+
+            // Insert product
+            const { error: insertError } = await client
+                .from(TABLES.PRODUCTS)
+                .insert(sanitizeForDatabase({
+                    ...product,
+                    product_lowercase: product.product.toLowerCase()
+                }));
+
+            if (insertError) throw insertError;
             varietyChange = 1;
 
         } else if (action === 'update') {
-            transaction.update(productRef, sanitizeForFirestore({
-                ...product,
-                product_lowercase: product.product.toLowerCase()
-            }));
+            // Update product
+            const { error: updateError } = await client
+                .from(TABLES.PRODUCTS)
+                .update(sanitizeForDatabase({
+                    ...product,
+                    product_lowercase: product.product.toLowerCase()
+                }))
+                .eq('upc', product.upc);
+
+            if (updateError) throw updateError;
+
         } else if (action === 'delete') {
-            const productSummaryRef = doc(db!, COLLECTIONS.PRODUCT_SUMMARIES, product.upc);
-            transaction.delete(productRef);
-            transaction.delete(productSummaryRef); // Also delete the summary doc
+            // Delete product and its summary
+            const { error: deleteProductError } = await client
+                .from(TABLES.PRODUCTS)
+                .delete()
+                .eq('upc', product.upc);
+
+            if (deleteProductError) throw deleteProductError;
+
+            const { error: deleteSummaryError } = await client
+                .from(TABLES.PRODUCT_SUMMARIES)
+                .delete()
+                .eq('id', product.upc);
+
+            if (deleteSummaryError) throw deleteSummaryError;
+
             varietyChange = -1;
         }
-        
+
+        // Update workspace summary if variety changed
         if (varietyChange !== 0) {
-            transaction.update(wsRef, {
-                productVarietyCount: (wsData.productVarietyCount || 0) + varietyChange,
-            });
+            const { error: updateWsError } = await client
+                .from(TABLES.WORKSPACE_SUMMARIES)
+                .update({
+                    product_variety_count: (wsData.product_variety_count || 0) + varietyChange
+                })
+                .eq('id', SUMMARY_DOC_ID);
+
+            if (updateWsError) throw updateWsError;
         }
-    });
+
+    } catch (error) {
+        console.error('Manage product error:', error);
+        throw error;
+    }
 }
 
+// Batch create multiple master products
 export async function batchCreateMasterProducts(products: ExtractedProduct[]): Promise<void> {
-    await runTransaction(db!, async (transaction) => {
-        // --- READ PHASE ---
-        const wsRef = doc(db!, COLLECTIONS.WORKSPACE_SUMMARIES, SUMMARY_DOC_ID);
-        const wsDoc = await transaction.get(wsRef);
-        if (!wsDoc.exists()) {
-            throw new Error("Workspace summary not found.");
+    const client = _assertSupabaseReady();
+
+    try {
+        // Get workspace summary
+        const { data: wsData, error: wsError } = await client
+            .from(TABLES.WORKSPACE_SUMMARIES)
+            .select('*')
+            .eq('id', SUMMARY_DOC_ID)
+            .single();
+
+        if (wsError || !wsData) {
+            throw new Error('Workspace summary not found.');
         }
 
-        const productRefsAndData = products.map(p => {
+        const productsToCreate: MasterProduct[] = [];
+        const summariesToCreate: any[] = [];
+
+        // Prepare products with generated UPCs
+        for (const p of products) {
             const simpleProductName = p.product.replace(/[^a-zA-Z0-9]/g, '').slice(0, 10).toUpperCase();
-            // Sanitize supplier code to remove characters invalid in Firestore document IDs
             const sanitizedSupplierCode = (p.supplierCode || 'NA').replace(/[\s/]/g, '-');
-            // Sanitize size as well to prevent invalid document IDs
             const sanitizedSize = (p.size || 'DEF').replace(/[\s/]/g, '-');
             let generatedUpc = `${sanitizedSupplierCode}-${simpleProductName}-${sanitizedSize}`.slice(0, 20);
-            
-            // Remove any trailing hyphens that might result from slicing
-            while(generatedUpc.endsWith('-')) {
+
+            // Remove trailing hyphens
+            while (generatedUpc.endsWith('-')) {
                 generatedUpc = generatedUpc.slice(0, -1);
             }
-            
-            return {
-                ref: doc(db!, COLLECTIONS.PRODUCTS, generatedUpc),
-                upc: generatedUpc,
-                data: p
-            };
-        });
 
-        const productSnaps = await Promise.all(productRefsAndData.map(item => transaction.get(item.ref)));
+            // Check if product already exists
+            const { data: existingProd } = await client
+                .from(TABLES.PRODUCTS)
+                .select('upc')
+                .eq('upc', generatedUpc)
+                .single();
 
-        // --- WRITE PHASE ---
-        const wsData = wsDoc.data() as WorkspaceSummaryDoc;
-        let newProductsCount = 0;
-
-        for (let i = 0; i < productRefsAndData.length; i++) {
-            const productSnap = productSnaps[i];
-            const { ref, upc, data } = productRefsAndData[i];
-
-            if (!productSnap.exists()) {
+            if (!existingProd) {
                 const newMasterProduct: MasterProduct = {
-                    upc: upc,
-                    product: data.product,
-                    brand: data.brand,
-                    color: data.color,
-                    size: data.size,
-                    supplierCode: data.supplierCode,
-                    product_lowercase: data.product.toLowerCase(),
+                    upc: generatedUpc,
+                    product: p.product,
+                    brand: p.brand,
+                    color: p.color,
+                    size: p.size,
+                    supplierCode: p.supplierCode,
+                    product_lowercase: p.product.toLowerCase(),
                 };
-                
-                transaction.set(ref, sanitizeForFirestore(newMasterProduct));
 
-                const productSummaryRef = doc(db!, COLLECTIONS.PRODUCT_SUMMARIES, upc);
-                transaction.set(productSummaryRef, { id: upc, totalQuantity: 0 });
-
-                newProductsCount++;
+                productsToCreate.push(newMasterProduct);
+                summariesToCreate.push({ id: generatedUpc, total_quantity: 0 });
             }
         }
-        
-        if (newProductsCount > 0) {
-            transaction.update(wsRef, {
-                productVarietyCount: (wsData.productVarietyCount || 0) + newProductsCount
-            });
+
+        if (productsToCreate.length > 0) {
+            // Insert products
+            const { error: insertError } = await client
+                .from(TABLES.PRODUCTS)
+                .insert(productsToCreate.map(p => sanitizeForDatabase(p)));
+
+            if (insertError) throw insertError;
+
+            // Insert product summaries
+            const { error: summaryError } = await client
+                .from(TABLES.PRODUCT_SUMMARIES)
+                .insert(summariesToCreate);
+
+            if (summaryError) throw summaryError;
+
+            // Update workspace summary
+            const { error: updateWsError } = await client
+                .from(TABLES.WORKSPACE_SUMMARIES)
+                .update({
+                    product_variety_count: (wsData.product_variety_count || 0) + productsToCreate.length
+                })
+                .eq('id', SUMMARY_DOC_ID);
+
+            if (updateWsError) throw updateWsError;
         }
-    });
+
+    } catch (error) {
+        console.error('Batch create products error:', error);
+        throw error;
+    }
 }
 
+// Link a new UPC to an existing product
 export async function linkUpcToMasterProduct(newUpc: string, existingProduct: MasterProduct, unitsPerBox: number): Promise<void> {
-    await runTransaction(db!, async (transaction) => {
-        const newProductRef = doc(db!, COLLECTIONS.PRODUCTS, newUpc);
-        const existingNewUpcDoc = await transaction.get(newProductRef);
-        if (existingNewUpcDoc.exists()) {
+    const client = _assertSupabaseReady();
+
+    try {
+        // Check if new UPC already exists
+        const { data: existingNewUpcDoc } = await client
+            .from(TABLES.PRODUCTS)
+            .select('upc')
+            .eq('upc', newUpc)
+            .single();
+
+        if (existingNewUpcDoc) {
             throw new Error(`The UPC ${newUpc} already exists in the catalog.`);
         }
 
-        const wsRef = doc(db!, COLLECTIONS.WORKSPACE_SUMMARIES, SUMMARY_DOC_ID);
-        const wsDoc = await transaction.get(wsRef);
-        if (!wsDoc.exists()) throw new Error("Workspace summary not found.");
-        
-        const { upc, ...restOfProduct } = existingProduct; // Don't copy original UPC
+        // Get workspace summary
+        const { data: wsData, error: wsError } = await client
+            .from(TABLES.WORKSPACE_SUMMARIES)
+            .select('*')
+            .eq('id', SUMMARY_DOC_ID)
+            .single();
+
+        if (wsError || !wsData) {
+            throw new Error('Workspace summary not found.');
+        }
+
+        const { upc, ...restOfProduct } = existingProduct;
 
         const newProductData: MasterProduct = {
             ...restOfProduct,
-            upc: newUpc, // The new UPC is the ID and the field
+            upc: newUpc,
             product_lowercase: restOfProduct.product.toLowerCase(),
             unitsPerBox: unitsPerBox,
         };
 
-        transaction.set(newProductRef, sanitizeForFirestore(newProductData));
-        
-        const productSummaryRef = doc(db!, COLLECTIONS.PRODUCT_SUMMARIES, newUpc);
-        transaction.set(productSummaryRef, { id: newUpc, totalQuantity: 0 });
-        
-        const wsData = wsDoc.data() as WorkspaceSummaryDoc;
-        transaction.update(wsRef, {
-            productVarietyCount: (wsData.productVarietyCount || 0) + 1,
-        });
-    });
+        // Insert new product
+        const { error: insertError } = await client
+            .from(TABLES.PRODUCTS)
+            .insert(sanitizeForDatabase(newProductData));
+
+        if (insertError) throw insertError;
+
+        // Insert product summary
+        const { error: summaryError } = await client
+            .from(TABLES.PRODUCT_SUMMARIES)
+            .insert({ id: newUpc, total_quantity: 0 });
+
+        if (summaryError) throw summaryError;
+
+        // Update workspace summary
+        const { error: updateWsError } = await client
+            .from(TABLES.WORKSPACE_SUMMARIES)
+            .update({
+                product_variety_count: (wsData.product_variety_count || 0) + 1
+            })
+            .eq('id', SUMMARY_DOC_ID);
+
+        if (updateWsError) throw updateWsError;
+
+    } catch (error) {
+        console.error('Link UPC error:', error);
+        throw error;
+    }
 }
