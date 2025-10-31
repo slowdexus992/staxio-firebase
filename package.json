@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "supabase:setup": "node scripts/setup-supabase.js",
+    "supabase:migrate": "node scripts/run-migrations.js"
   },
   "dependencies": {
     "react": "^19.1.0",
